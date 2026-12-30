@@ -1,4 +1,4 @@
-import { Suspense, lazy, useLayoutEffect, useRef, useState } from 'react'
+import { Suspense, lazy, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { ScrollTrigger, gsap } from '../lib/scroll'
 import { sceneState } from '../lib/scene-state'
 import { aviation, site } from '../data/content'
@@ -12,18 +12,33 @@ export function Aviation() {
   const sky = useRef<HTMLDivElement>(null)
   const [active, setActive] = useState(false)
 
+  // Draw as soon as any of the sky shows, so the plane is already flying when the chapter scrolls in.
+  useEffect(() => {
+    const el = sky.current
+    if (!el) return
+    const io = new IntersectionObserver(([e]) => setActive(e.isIntersecting))
+    io.observe(el)
+    return () => io.disconnect()
+  }, [])
+
   useLayoutEffect(() => {
     const mm = gsap.matchMedia()
     const common = {
       trigger: section.current,
-      onToggle: (self: ScrollTrigger) => setActive(self.isActive),
       onUpdate: (self: ScrollTrigger) => {
         sceneState.flightProgress = self.progress
       },
     }
     mm.add('(min-width: 768px) and (prefers-reduced-motion: no-preference)', () => {
       const st = ScrollTrigger.create({ ...common, pin: true, start: 'top top', end: '+=140%', anticipatePin: 1 })
-      return () => st.kill()
+      const enter = ScrollTrigger.create({
+        trigger: section.current,
+        start: 'top bottom',
+        end: 'top top',
+        onUpdate: (self) => { sceneState.flightEnter = self.progress },
+        onRefresh: (self) => { sceneState.flightEnter = self.progress },
+      })
+      return () => { st.kill(); enter.kill() }
     })
     mm.add('(max-width: 767px), (prefers-reduced-motion: reduce)', () => {
       const st = ScrollTrigger.create({ ...common, trigger: sky.current, start: 'top 90%', end: 'bottom 10%' })

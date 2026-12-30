@@ -30,7 +30,7 @@ export function Reveal({ as: Tag = 'div', className, children, delay = 0, immedi
         autoSplit: true,
         onSplit: (self) =>
           gsap.from(self.lines, {
-            yPercent: 110,
+            yPercent: 140,
             duration: 1.1,
             ease: 'power4.out',
             stagger: 0.09,

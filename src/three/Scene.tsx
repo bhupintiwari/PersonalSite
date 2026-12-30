@@ -1,9 +1,9 @@
 import { useEffect, useState } from 'react'
 import { Canvas } from '@react-three/fiber'
-import { ContactShadows } from '@react-three/drei'
+import { ContactShadows, Environment, Lightformer } from '@react-three/drei'
 import { Workstation } from './Workstation'
 import { ScrollTrigger } from '../lib/scroll'
-import { sceneState } from '../lib/scene-state'
+import { measureAtOnce, sceneState } from '../lib/scene-state'
 import { useIsMobile } from '../lib/useMedia'
 import { useTheme } from '../lib/theme'
 import { useNearViewport } from '../lib/useNearViewport'
@@ -42,6 +42,7 @@ export default function Scene() {
       {near && (
       <Canvas
         dpr={[1, 1.5]}
+        resize={measureAtOnce}
         frameloop={active ? 'always' : 'never'}
         camera={{ position: [0, 1.6, 8.4], fov: 30, near: 0.1, far: 40 }}
         gl={{ antialias: true, alpha: true, powerPreference: 'high-performance', stencil: false }}
@@ -51,6 +52,12 @@ export default function Scene() {
         <directionalLight position={[4, 7, 5]} intensity={dark ? 2.0 : 1.6} />
         <directionalLight position={[-5, 3, -2]} intensity={0.5} color="#dfe6ff" />
         <pointLight position={[0.6, 0.9, 1.6]} intensity={2.2} distance={5} color="#8aa2ff" />
+        {/* Two softboxes and a rim strip, baked once into a small cube map, give the metal something to reflect. */}
+        <Environment resolution={128} frames={1} environmentIntensity={dark ? 1.1 : 0.8}>
+          <Lightformer form="rect" intensity={3} position={[4, 4, 4]} scale={[4, 3, 1]} target={[0, 0, 0]} />
+          <Lightformer form="rect" intensity={1.6} position={[-5, 2, 2]} scale={[2, 5, 1]} target={[0, 0, 0]} color="#c9d4ff" />
+          <Lightformer form="rect" intensity={4} position={[0, 5, -4]} scale={[8, 0.6, 1]} target={[0, 0, 0]} />
+        </Environment>
         <Workstation mobile={mobile} dark={dark} />
         <ContactShadows position={[mobile ? 0 : 2.0, mobile ? 0.6 : -1.2, 0]} opacity={dark ? 0.6 : 0.3} color={dark ? '#000000' : '#141519'} scale={mobile ? 5 : 12} blur={2.6} far={4} frames={1} />
       </Canvas>

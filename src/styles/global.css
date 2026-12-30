@@ -153,9 +153,10 @@ section { position: relative; }
   letter-spacing: -0.035em;
   display: grid;
 }
-.hero-title .line { display: block; overflow: hidden; }
+.hero-title .line { display: block; overflow: hidden; padding: 0.04em 0.06em 0.2em; margin: -0.04em -0.06em -0.2em; }
+.hero .eyebrow { margin-bottom: clamp(10px, 1.8vh, 20px); }
 .hero-title .line span { display: block; }
-.hero-title .line:nth-child(2) { padding-left: clamp(0px, 8vw, 140px); font-style: italic; }
+.hero-title .line:nth-child(2) { padding-left: calc(0.06em + clamp(0px, 8vw, 140px)); font-style: italic; }
 .hero-grid { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr); gap: clamp(24px, 4vw, 64px); align-items: end; margin-top: clamp(28px, 4vh, 56px); }
 .hero-actions { display: flex; flex-wrap: wrap; gap: 14px; margin-top: 28px; }
 .hero-aside { display: grid; gap: 10px; justify-items: end; text-align: right; }
@@ -194,20 +195,29 @@ section { position: relative; }
 .btn.is-primary:hover span { color: var(--accent-ink); }
 
 /* ---------- now ---------- */
+/* the portrait's points fly in from outside its column; clip (not hidden) keeps the sticky photo working */
+#now { overflow-x: clip; }
 .now-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: clamp(32px, 6vw, 96px); align-items: start; }
 .now-list { display: grid; border-top: 1px solid var(--rule); }
 .now-item { display: grid; grid-template-columns: 120px minmax(0, 1fr); gap: 20px; padding: 26px 0; border-bottom: 1px solid var(--rule); }
 .now-item h3 { font-size: clamp(24px, 2.4vw, 32px); line-height: 1.1; margin-bottom: 8px; }
 .now-item p { color: var(--ink-2); max-width: 46ch; }
 .now-item .now-k { padding-top: 6px; }
-.now-portrait { position: relative; aspect-ratio: 4 / 5.9; max-width: 440px; width: 100%; justify-self: end; margin: 0; }
-.now-portrait > img { width: 100%; height: 100%; object-fit: cover; border-radius: 12px; }
-.now-portrait > figcaption, .portrait-chip { position: absolute; left: calc(11% + 10px); top: 61%; background: var(--paper); color: var(--ink); padding: 6px 10px; border-radius: 3px; z-index: 2; pointer-events: none; transition: transform 0.4s var(--ease-out); box-shadow: 0 6px 20px -10px rgba(var(--shadow-rgb), 0.5); }
-.portrait { position: absolute; inset: 0; touch-action: pan-y; cursor: crosshair; }
-.portrait::before { content: ''; position: absolute; left: 30%; right: 30%; bottom: -1%; height: 6%; border-radius: 50%; background: rgba(var(--shadow-rgb), 0.35); filter: blur(14px); pointer-events: none; }
-.portrait canvas { display: block; width: 100% !important; height: 100% !important; position: relative; }
-@media (pointer: coarse) { .portrait { cursor: default; } }
-@media (max-width: 900px) { .now-grid { grid-template-columns: 1fr; } .now-portrait { justify-self: start; } }
+.now-portrait { position: sticky; top: calc(var(--nav-h) + 4vh); max-width: 480px; width: 100%; justify-self: end; margin: 0; }
+.now-photo { position: relative; aspect-ratio: 4 / 5; }
+.now-photo > img { width: 100%; height: 100%; object-fit: cover; object-position: 100% 50%; border-radius: 14px; }
+.now-portrait > figcaption { position: relative; margin-top: 18px; color: var(--ink-3); }
+.portrait { position: absolute; inset: 0; touch-action: pan-y; }
+/* the glow behind the card only appears once the points have settled into a picture */
+.portrait::before {
+  content: ''; position: absolute; inset: 6% 4% -5%; border-radius: 40px;
+  background: radial-gradient(60% 60% at 40% 70%, rgba(226, 104, 62, 0.34), transparent 72%), rgba(var(--shadow-rgb), 0.22);
+  filter: blur(34px); opacity: 0; transition: opacity 1.2s var(--ease-out); pointer-events: none;
+}
+.portrait.is-built::before { opacity: 1; }
+.portrait-canvas { position: absolute; pointer-events: none; }
+.portrait-canvas canvas { display: block; }
+@media (max-width: 900px) { .now-grid { grid-template-columns: 1fr; } .now-portrait { position: relative; top: auto; justify-self: start; } }
 @media (max-width: 520px) { .now-item { grid-template-columns: 1fr; gap: 8px; } }
 
 /* ---------- story: sticky heading beside a stack of cards ---------- */
@@ -319,7 +329,15 @@ section { position: relative; }
   transform-origin: top center;
   transition: border-color 0.3s;
 }
-.card:hover { border-color: var(--ink); }
+/* Covered cards fade towards the page colour. Dimming the card itself would let the ones beneath show through. */
+.card::after { content: ''; position: absolute; inset: -1px; border-radius: inherit; background: var(--paper); opacity: var(--dim, 0); pointer-events: none; }
+/* a soft light that follows the pointer */
+.card::before {
+  content: ''; position: absolute; inset: 0; border-radius: inherit; pointer-events: none; opacity: 0; transition: opacity 0.4s;
+  background: radial-gradient(420px circle at var(--mx, 50%) var(--my, 50%), color-mix(in srgb, var(--accent) 13%, transparent), transparent 70%);
+}
+.card > * { position: relative; }
+@media (hover: hover) { .card:hover { border-color: color-mix(in srgb, var(--accent) 55%, var(--rule)); } .card:hover::before { opacity: 1; } }
 .card .card-index { font-family: var(--serif); font-size: 26px; color: var(--ink-3); font-style: italic; }
 .card h3 { font-size: clamp(30px, 4vw, 54px); line-height: 1; letter-spacing: -0.02em; margin-bottom: 12px; }
 .card p { color: var(--ink-2); max-width: 52ch; }
@@ -392,14 +410,14 @@ section { position: relative; }
 
 
 /* ---------- reveal helpers ---------- */
-.split-line { overflow: hidden; }
+/* The masks reach past the line box, or tight headings lose the tails of g, y, p and j. */
+.split-line-mask { padding: 0.08em 0.08em 0.24em; margin: -0.08em -0.08em -0.24em; }
 [data-reveal] { opacity: 0; transform: translateY(24px); }
 [data-reveal].is-in { opacity: 1; transform: none; transition: opacity 0.9s var(--ease-out), transform 0.9s var(--ease-out); }
 
 @media (prefers-reduced-motion: reduce) {
   .hero-scroll i { animation: none; transform: none; }
   [data-reveal] { opacity: 1; transform: none; }
-  .now-portrait img, .photo-frame img { transform: none; }
 }
 
 /* ---------- aviation ---------- */

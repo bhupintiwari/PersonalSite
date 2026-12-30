@@ -1,27 +1,77 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Canvas, useFrame, useThree } from '@react-three/fiber'
 import * as THREE from 'three'
-import { prefersReducedMotion } from '../lib/scene-state'
+import { measureAtOnce, prefersReducedMotion } from '../lib/scene-state'
+import { useIsMobile } from '../lib/useMedia'
 import { useNearViewport } from '../lib/useNearViewport'
 
-const vertex = /* glsl */ `
-  varying vec2 vUv;
-  void main() {
-    vUv = uv;
-    gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+/** The canvas is this much larger than the photo, so points have somewhere to fly in from. */
+const BLEED = 1.32
+/** How far the nearest part of the picture stands off the card, in world units. */
+const RELIEF = 0.17
+const BUILD_SECONDS = 2.6
+
+// Shared by the photo and the points, so a point always leaves exactly the spot the photo dissolves at.
+const common = /* glsl */ `
+  uniform sampler2D uDepth;
+  uniform vec2 uTexScale;
+  uniform vec2 uTexOffset;
+  uniform vec2 uMouse;
+  uniform float uTime;
+  uniform float uBuild;
+  uniform float uTouch;
+  uniform float uRelief;
+
+  float hash(vec2 p) {
+    p = fract(p * vec2(123.34, 456.21));
+    p += dot(p, p + 45.32);
+    return fract(p.x * p.y);
+  }
+  float noise(vec2 p) {
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    return mix(mix(hash(i), hash(i + vec2(1.0, 0.0)), f.x),
+               mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), f.x), f.y);
+  }
+  vec2 texUv(vec2 uv) { return uv * uTexScale + uTexOffset; }
+
+  // 0 = still scattered, 1 = settled. Sweeps up from the bottom left with a ragged edge.
+  float settled(vec2 uv) {
+    float delay = (uv.x * 0.35 + uv.y * 0.65) * 0.42 + noise(uv * 7.0) * 0.16;
+    return smoothstep(0.0, 1.0, clamp((uBuild - delay) / 0.42, 0.0, 1.0));
+  }
+  // 0..1, how much the pointer has lifted this spot off the picture.
+  float lifted(vec2 uv) {
+    vec2 d = (uv - uMouse) * vec2(0.8, 1.0);
+    float n = noise(uv * 11.0 + uTime * 0.25);
+    return clamp(uTouch * exp(-dot(d, d) * 60.0) * (0.75 + n * 0.7), 0.0, 1.0);
+  }
+  // The relief flattens out towards the frame, so the card keeps straight edges.
+  float relief(vec2 uv) {
+    vec2 e = smoothstep(vec2(0.0), vec2(0.13), uv) * smoothstep(vec2(0.0), vec2(0.13), 1.0 - uv);
+    return texture2D(uDepth, texUv(uv)).r * e.x * e.y * uRelief;
   }
 `
 
-// Rounded-corner mask, an idle breathing wave, a pointer ripple with a little chromatic split, and a glare.
-const fragment = /* glsl */ `
+const photoVertex = /* glsl */ `
+  varying vec2 vUv;
+  ${common}
+  void main() {
+    vUv = uv;
+    vec3 p = position;
+    p.z += relief(uv);
+    gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.0);
+  }
+`
+
+const photoFragment = /* glsl */ `
   varying vec2 vUv;
   uniform sampler2D uTex;
-  uniform vec2 uMouse;
-  uniform vec2 uTexScale;
-  uniform float uTime;
+  uniform vec2 uSize;
   uniform float uHover;
-  uniform float uStrength;
-  uniform float uIdle;
+  uniform float uEdge;
+  ${common}
 
   float rrect(vec2 p, vec2 b, float r) {
     vec2 q = abs(p) - b + r;
@@ -29,309 +79,279 @@ const fragment = /* glsl */ `
   }
 
   void main() {
-    vec2 p = vUv * 2.0 - 1.0;
-    float sd = rrect(p, vec2(1.0), 0.08);
-    if (sd > 0.0) discard;
-    float aa = 1.0 - smoothstep(-0.012, 0.0, sd);
+    // Measured in world units so the corners stay round whatever the aspect ratio.
+    float sd = rrect((vUv - 0.5) * uSize, uSize * 0.5, 0.035);
+    float px = fwidth(sd);
+    float shape = 1.0 - smoothstep(-px, px * 0.25, sd);
 
-    vec2 uv = vUv;
-    uv += vec2(sin(uv.y * 5.0 + uTime * 0.8), cos(uv.x * 4.0 + uTime * 0.7)) * 0.0035 * uIdle;
+    // Brushing never fully clears the photo; the points rise off a dimmed version of it.
+    float solid = smoothstep(0.86, 1.0, settled(vUv)) * (1.0 - 0.62 * smoothstep(0.12, 0.7, lifted(vUv)));
+    float a = shape * solid;
+    if (a < 0.004) discard;
 
-    vec2 dir = uv - uMouse;
-    float d = length(dir);
-    float ripple = sin(d * 38.0 - uTime * 7.0) * exp(-d * 5.5) * uStrength * 0.022;
-    uv += normalize(dir + 1e-4) * ripple;
+    vec3 col = texture2D(uTex, texUv(vUv)).rgb;
+    // A soft highlight that slides across the surface with the pointer, and a hairline edge.
+    float glare = pow(max(0.0, 1.0 - length((vUv - uMouse) * vec2(0.8, 1.0)) * 1.3), 2.5);
+    col += glare * 0.045 * uHover;
+    col += (1.0 - smoothstep(0.0, px * 1.6, abs(sd + px))) * uEdge;
 
-    vec2 tuv = (uv - 0.5) * uTexScale + 0.5;
-    float shift = uStrength * 0.007;
-    vec3 col;
-    col.r = texture2D(uTex, tuv + vec2(shift, 0.0)).r;
-    col.g = texture2D(uTex, tuv).g;
-    col.b = texture2D(uTex, tuv - vec2(shift, 0.0)).b;
-
-    float glare = pow(max(0.0, 1.0 - length(vUv - uMouse) * 1.6), 3.0) * 0.2 * uHover;
-    col += glare;
-    col *= 0.94 + 0.06 * (1.0 - length(p) * 0.5);
-
-    gl_FragColor = vec4(col, aa);
+    gl_FragColor = vec4(col, a);
     #include <colorspace_fragment>
   }
 `
 
-type SharedState = { px: number; py: number; hover: number; kick: number; strength: number; card: THREE.Mesh | null }
+const pointVertex = /* glsl */ `
+  attribute vec4 aSeed;
+  varying vec3 vCol;
+  varying float vA;
+  uniform sampler2D uTex;
+  uniform float uPx;
+  uniform float uCell;
+  ${common}
 
-function Plane({ src, state }: { src: string; state: SharedState }) {
-  const mesh = useRef<THREE.Mesh>(null!)
-  const { viewport } = useThree()
-  const [tex, setTex] = useState<THREE.Texture | null>(null)
+  void main() {
+    float s = settled(uv);
+    float l = lifted(uv);
+    float away = 1.0 - s;
+
+    vec3 p = position;
+    p.z += relief(uv);
+
+    // Arriving: each point spirals in from its own spot in a loose cloud around the frame.
+    float ang = aSeed.x * 6.2832 + away * 2.4;
+    vec3 cloud = vec3(cos(ang), sin(ang), (aSeed.y - 0.5) * 2.2) * (0.16 + aSeed.z * 0.42);
+    cloud.xy += vec2(-0.12, -0.2);
+    p += cloud * away * away;
+    p.xy += vec2(sin(uTime * 0.9 + aSeed.w * 6.28), cos(uTime * 0.8 + aSeed.x * 6.28)) * 0.02 * away;
+
+    // Touched: points float up towards the viewer and open out around the pointer.
+    vec2 dir = uv - uMouse;
+    p.z += l * (0.04 + aSeed.y * 0.26);
+    p.xy += dir * l * (0.1 + aSeed.z * 0.35);
+    p.xy += vec2(sin(uTime * 1.6 + aSeed.x * 6.28), cos(uTime * 1.4 + aSeed.w * 6.28)) * 0.012 * l;
+
+    vec4 mv = modelViewMatrix * vec4(p, 1.0);
+    gl_Position = projectionMatrix * mv;
+
+    vec3 c = texture2D(uTex, texUv(uv)).rgb;
+    float lum = dot(c, vec3(0.299, 0.587, 0.114));
+    vCol = c * 1.12;
+    float solid = smoothstep(0.86, 1.0, s) * (1.0 - smoothstep(0.12, 0.7, l));
+    vA = smoothstep(0.0, 0.3, s) * (1.0 - solid);
+    gl_PointSize = vA < 0.004 ? 0.0 : uCell * uPx / -mv.z * (0.62 + sqrt(lum) * 0.75);
+  }
+`
+
+const pointFragment = /* glsl */ `
+  varying vec3 vCol;
+  varying float vA;
+  void main() {
+    float d = length(gl_PointCoord - 0.5);
+    float a = (1.0 - smoothstep(0.38, 0.5, d)) * vA;
+    if (a < 0.01) discard;
+    gl_FragColor = vec4(vCol, a);
+    #include <colorspace_fragment>
+  }
+`
+
+type SharedState = { px: number; py: number; hover: number; kick: number }
+
+function loadTexture(src: string, srgb: boolean) {
+  return new Promise<THREE.Texture>((resolve, reject) => {
+    new THREE.TextureLoader().load(
+      src,
+      (t) => {
+        if (srgb) t.colorSpace = THREE.SRGBColorSpace
+        t.minFilter = THREE.LinearFilter
+        t.generateMipmaps = false
+        resolve(t)
+      },
+      undefined,
+      reject,
+    )
+  })
+}
+
+let webgl: boolean | null = null
+function hasWebGL() {
+  if (webgl === null) {
+    const gl = document.createElement('canvas').getContext('webgl2')
+    webgl = !!gl
+    gl?.getExtension('WEBGL_lose_context')?.loseContext()
+  }
+  return webgl
+}
+
+type PictureProps = { src: string; depth: string; focus: number; state: SharedState; onBuilt: () => void; onFail: () => void }
+
+/** The photo as a relief surface, plus the points it is assembled from and dissolves into. */
+function Picture({ src, depth, focus, state, onBuilt, onFail }: PictureProps) {
+  const group = useRef<THREE.Group>(null!)
+  const { viewport, size, camera } = useThree()
+  const mobile = useIsMobile()
   const reduced = useMemo(() => prefersReducedMotion(), [])
+  const [ready, setReady] = useState(false)
+
+  const w = viewport.width / BLEED
+  const h = viewport.height / BLEED
+
+  const uniforms = useMemo(
+    () => ({
+      uTex: { value: null as THREE.Texture | null },
+      uDepth: { value: null as THREE.Texture | null },
+      uTexScale: { value: new THREE.Vector2(1, 1) },
+      uTexOffset: { value: new THREE.Vector2(0, 0) },
+      uMouse: { value: new THREE.Vector2(0.5, 0.5) },
+      uSize: { value: new THREE.Vector2(1, 1) },
+      uTime: { value: 0 },
+      uBuild: { value: reduced ? 1 : 0 },
+      uTouch: { value: 0 },
+      uHover: { value: 0 },
+      uRelief: { value: RELIEF },
+      uEdge: { value: 0.09 },
+      uPx: { value: 1000 },
+      uCell: { value: 0.01 },
+    }),
+    [reduced],
+  )
+
+  const [photo, points] = useMemo(() => {
+    const base = { uniforms, transparent: true, depthWrite: false, depthTest: false }
+    return [
+      new THREE.ShaderMaterial({ ...base, vertexShader: photoVertex, fragmentShader: photoFragment }),
+      new THREE.ShaderMaterial({ ...base, vertexShader: pointVertex, fragmentShader: pointFragment }),
+    ]
+  }, [uniforms])
+  useEffect(() => () => { photo.dispose(); points.dispose() }, [photo, points])
+
+  const cols = mobile ? 104 : 160
+  const cloud = useMemo(() => {
+    const rows = Math.round((cols * h) / w)
+    const n = cols * rows
+    const pos = new Float32Array(n * 3)
+    const uv = new Float32Array(n * 2)
+    const seed = new Float32Array(n * 4)
+    for (let i = 0; i < n; i++) {
+      const u = ((i % cols) + 0.5) / cols
+      const v = (Math.floor(i / cols) + 0.5) / rows
+      pos[i * 3] = (u - 0.5) * w
+      pos[i * 3 + 1] = (v - 0.5) * h
+      uv[i * 2] = u
+      uv[i * 2 + 1] = v
+      for (let k = 0; k < 4; k++) seed[i * 4 + k] = Math.random()
+    }
+    const g = new THREE.BufferGeometry()
+    g.setAttribute('position', new THREE.BufferAttribute(pos, 3))
+    g.setAttribute('uv', new THREE.BufferAttribute(uv, 2))
+    g.setAttribute('aSeed', new THREE.BufferAttribute(seed, 4))
+    return g
+  }, [cols, w, h])
+  useEffect(() => () => cloud.dispose(), [cloud])
 
   useEffect(() => {
     let alive = true
-    new THREE.TextureLoader().load(src, (t) => {
-      if (!alive) { t.dispose(); return }
-      t.colorSpace = THREE.SRGBColorSpace
-      t.minFilter = THREE.LinearFilter
-      t.anisotropy = 4
-      setTex(t)
-    })
-    return () => { alive = false }
-  }, [src])
-
-  const material = useMemo(
-    () =>
-      new THREE.ShaderMaterial({
-        vertexShader: vertex,
-        fragmentShader: fragment,
-        transparent: true,
-        uniforms: {
-          uTex: { value: null },
-          uMouse: { value: new THREE.Vector2(0.5, 0.5) },
-          uTexScale: { value: new THREE.Vector2(1, 1) },
-          uTime: { value: 0 },
-          uHover: { value: 0 },
-          uStrength: { value: 0 },
-          uIdle: { value: reduced ? 0 : 1 },
-        },
-      }),
-    [reduced],
-  )
-  useEffect(() => () => material.dispose(), [material])
-
-  // The card takes the upper part of the canvas; the toy holding it lives underneath.
-  const h = viewport.height * 0.7
-  const w = h * 0.8
+    let loaded: THREE.Texture[] = []
+    Promise.all([loadTexture(src, true), loadTexture(depth, false)])
+      .then((t) => {
+        if (!alive) { t.forEach((x) => x.dispose()); return }
+        loaded = t
+        uniforms.uTex.value = t[0]
+        uniforms.uDepth.value = t[1]
+        setReady(true)
+      })
+      .catch(() => { if (alive) onFail() })
+    return () => { alive = false; loaded.forEach((x) => x.dispose()) }
+  }, [src, depth, uniforms, onFail])
 
   useEffect(() => {
-    if (!tex) return
-    material.uniforms.uTex.value = tex
-    const img = tex.image as { width: number; height: number }
-    const texAspect = img.width / img.height
-    const planeAspect = 0.8
-    // cover-fit: scale uv so the image covers the plane
-    const s = material.uniforms.uTexScale.value as THREE.Vector2
-    if (texAspect > planeAspect) s.set(planeAspect / texAspect, 1)
-    else s.set(1, texAspect / planeAspect)
-  }, [tex, material])
+    // The source photo is square. Cover-fit it, sliding the crop to `focus` (0 = left, 1 = right).
+    const sx = Math.min(1, w / h)
+    uniforms.uTexScale.value.set(sx, 1)
+    uniforms.uTexOffset.value.set((1 - sx) * focus, 0)
+    uniforms.uSize.value.set(w, h)
+    uniforms.uCell.value = w / cols
+  }, [w, h, cols, focus, uniforms])
 
-  const smooth = useRef({ x: 0, y: 0, hover: 0, strength: 0, mx: 0.5, my: 0.5 })
+  const sm = useRef({ x: 0, y: 0, hover: 0, touch: 0, mx: 0.5, my: 0.5, t: 0, build: reduced ? 1 : 0, told: false })
 
-  useFrame((s, dt) => {
-    const u = material.uniforms
-    const t = s.clock.elapsedTime
-    const sm = smooth.current
-    const k = 1 - Math.exp(-dt * 6)
-    sm.x += (state.px - sm.x) * k
-    sm.y += (state.py - sm.y) * k
-    sm.hover += (state.hover - sm.hover) * k
-    sm.mx += ((state.px + 1) / 2 - sm.mx) * k
-    sm.my += ((1 - state.py) / 2 - sm.my) * k
-    // ripple energy: pointer motion kicks it up, it decays on its own
-    sm.strength += state.kick
+  useFrame((s, rawDt) => {
+    if (!ready) return
+    const dt = Math.min(rawDt, 0.05)
+    const v = sm.current
+    v.t += dt
+    if (v.build < 1) v.build = Math.min(1, v.build + dt / BUILD_SECONDS)
+    if (v.build >= 0.8 && !v.told) { v.told = true; onBuilt() }
+
+    const k = 1 - Math.exp(-dt * 5)
+    v.x += (state.px - v.x) * k
+    v.y += (state.py - v.y) * k
+    v.hover += (state.hover - v.hover) * k
+    const follow = 1 - Math.exp(-dt * 11)
+    v.mx += ((state.px + 1) / 2 - v.mx) * follow
+    v.my += ((1 - state.py) / 2 - v.my) * follow
+    // Pointer movement feeds the lift, and it settles again on its own.
+    v.touch = Math.min(1, v.touch + state.kick) * Math.exp(-dt * 1.5)
     state.kick = 0
-    sm.strength = Math.min(1, sm.strength) * Math.exp(-dt * 2.2)
-    state.strength = sm.strength
 
-    u.uTime.value = t
-    u.uHover.value = sm.hover
-    u.uStrength.value = reduced ? 0 : sm.strength
-    ;(u.uMouse.value as THREE.Vector2).set(sm.mx, sm.my)
+    uniforms.uTime.value = v.t
+    uniforms.uBuild.value = v.build
+    uniforms.uHover.value = v.hover
+    uniforms.uTouch.value = reduced ? 0 : v.touch
+    uniforms.uMouse.value.set(v.mx, v.my)
+    const fov = ((camera as THREE.PerspectiveCamera).fov * Math.PI) / 180
+    uniforms.uPx.value = (size.height * s.gl.getPixelRatio()) / (2 * Math.tan(fov / 2))
 
-    const idle = reduced ? 0 : (1 - sm.hover) * 0.06
-    const m = mesh.current
-    m.rotation.y = sm.x * 0.28 + Math.sin(t * 0.5) * idle
-    m.rotation.x = -sm.y * 0.22 + Math.cos(t * 0.4) * idle
-    m.position.z = sm.hover * 0.08
-    m.position.y = 0.2
-    state.card = m
+    if (reduced) return
+    const idle = 1 - v.hover * 0.7
+    group.current.rotation.y = v.x * 0.24 + Math.sin(v.t * 0.55) * 0.075 * idle
+    group.current.rotation.x = v.y * 0.16 + Math.cos(v.t * 0.43) * 0.04 * idle
   })
 
+  if (!ready) return null
   return (
-    <mesh ref={mesh} material={material}>
-      <planeGeometry args={[w, h, 1, 1]} />
-      <mesh name="handL" position={[-w * 0.36, -h / 2 + 0.035, 0.03]}>
-        <sphereGeometry args={[0.03, 16, 12]} />
-        <meshStandardMaterial color={SKIN} roughness={0.7} />
+    <group ref={group}>
+      <mesh material={photo} renderOrder={0} frustumCulled={false}>
+        <planeGeometry args={[w, h, 96, 120]} />
       </mesh>
-      <mesh name="handR" position={[w * 0.36, -h / 2 + 0.035, 0.03]}>
-        <sphereGeometry args={[0.03, 16, 12]} />
-        <meshStandardMaterial color={SKIN} roughness={0.7} />
-      </mesh>
-    </mesh>
-  )
-}
-
-const SKIN = '#f0c6a3'
-const HAIR = '#1f1a17'
-const SHIRT = '#2141b8'
-const PANTS = '#2b2c33'
-const SHOE = '#141519'
-const CHEEK = '#f2a1a1'
-const UP = new THREE.Vector3(0, 1, 0)
-const tmpA = new THREE.Vector3()
-const tmpB = new THREE.Vector3()
-const tmpD = new THREE.Vector3()
-const tmpQ = new THREE.Quaternion()
-
-/** Stretches a unit cylinder between two world points. */
-function stretch(limb: THREE.Mesh, from: THREE.Vector3, to: THREE.Vector3) {
-  tmpD.subVectors(to, from)
-  const len = Math.max(0.001, tmpD.length())
-  limb.position.copy(from).addScaledVector(tmpD, 0.5)
-  limb.quaternion.copy(tmpQ.setFromUnitVectors(UP, tmpD.normalize()))
-  limb.scale.set(1, len, 1)
-}
-
-/** A small toy figure standing under the card, arms up, holding its bottom corners. */
-function Holder({ state }: { state: SharedState }) {
-  const root = useRef<THREE.Group>(null!)
-  const body = useRef<THREE.Group>(null!)
-  const head = useRef<THREE.Group>(null!)
-  const armL = useRef<THREE.Mesh>(null!)
-  const armR = useRef<THREE.Mesh>(null!)
-  const eyeL = useRef<THREE.Mesh>(null!)
-  const eyeR = useRef<THREE.Mesh>(null!)
-  const smile = useRef<THREE.Mesh>(null!)
-  const oh = useRef<THREE.Mesh>(null!)
-  const blink = useRef({ next: 2.5, until: 0 })
-  const reduced = useMemo(() => prefersReducedMotion(), [])
-  const feetY = -0.79
-  const shoulderY = feetY + 0.34
-
-  useFrame((s, dt) => {
-    const t = s.clock.elapsedTime
-    const card = state.card
-    const g = body.current
-    // lean into the tilt to keep balance, and breathe
-    const lean = card ? card.rotation.y * 0.35 : 0
-    g.rotation.z += (lean - g.rotation.z) * (1 - Math.exp(-dt * 5))
-    const breathe = reduced ? 1 : 1 + Math.sin(t * 1.6) * 0.012
-    g.scale.set(1, breathe, 1)
-
-    // arms reach the hands, which ride on the card
-    if (card) {
-      const hl = card.getObjectByName('handL')
-      const hr = card.getObjectByName('handR')
-      if (hl && hr) {
-        // hands live on the card; bring them into this group's space so the arms meet them exactly
-        root.current.worldToLocal(hl.getWorldPosition(tmpA))
-        stretch(armL.current, tmpB.set(-0.095, shoulderY - 0.02, 0), tmpA)
-        root.current.worldToLocal(hr.getWorldPosition(tmpA))
-        stretch(armR.current, tmpB.set(0.095, shoulderY - 0.02, 0), tmpA)
-      }
-    }
-
-    // face: eyes track the pointer, blink now and then, gasp when the picture ripples
-    const wow = state.strength > 0.18 ? 1 : 0
-    const ex = state.px * 0.008
-    const ey = state.py * -0.006 + 0.004 * state.hover
-    eyeL.current.position.x = -0.036 + ex
-    eyeR.current.position.x = 0.036 + ex
-    eyeL.current.position.y = eyeR.current.position.y = 0.012 + ey
-    const eyeScale = 1 + wow * 0.35
-    let blinkScale = 1
-    if (!reduced) {
-      if (t > blink.current.next) { blink.current.until = t + 0.12; blink.current.next = t + 2.4 + Math.random() * 3 }
-      if (t < blink.current.until) blinkScale = 0.1
-    }
-    eyeL.current.scale.set(eyeScale, eyeScale * blinkScale, eyeScale)
-    eyeR.current.scale.set(eyeScale, eyeScale * blinkScale, eyeScale)
-    smile.current.visible = !wow
-    oh.current.visible = !!wow
-    head.current.rotation.z = -lean * 0.6
-    head.current.position.y = shoulderY + 0.135 + (wow ? 0.01 : 0)
-  })
-
-  return (
-    <group ref={root} position={[0, 0, 0.2]}>
-      <group ref={body}>
-        {/* legs and shoes */}
-        <mesh position={[-0.05, feetY + 0.075, 0]}>
-          <capsuleGeometry args={[0.028, 0.09, 6, 12]} />
-          <meshStandardMaterial color={PANTS} roughness={0.8} />
-        </mesh>
-        <mesh position={[0.05, feetY + 0.075, 0]}>
-          <capsuleGeometry args={[0.028, 0.09, 6, 12]} />
-          <meshStandardMaterial color={PANTS} roughness={0.8} />
-        </mesh>
-        <mesh position={[-0.05, feetY + 0.015, 0.015]}>
-          <sphereGeometry args={[0.034, 14, 10]} />
-          <meshStandardMaterial color={SHOE} roughness={0.6} />
-        </mesh>
-        <mesh position={[0.05, feetY + 0.015, 0.015]}>
-          <sphereGeometry args={[0.034, 14, 10]} />
-          <meshStandardMaterial color={SHOE} roughness={0.6} />
-        </mesh>
-        {/* torso */}
-        <mesh position={[0, feetY + 0.23, 0]}>
-          <capsuleGeometry args={[0.085, 0.12, 8, 16]} />
-          <meshStandardMaterial color={SHIRT} roughness={0.75} />
-        </mesh>
-        {/* head */}
-        <group ref={head} position={[0, shoulderY + 0.135, 0]}>
-          <mesh>
-            <sphereGeometry args={[0.1, 24, 18]} />
-            <meshStandardMaterial color={SKIN} roughness={0.7} />
-          </mesh>
-          <mesh position={[0, 0.012, -0.01]} rotation={[-0.35, 0, 0]}>
-            <sphereGeometry args={[0.105, 24, 16, 0, Math.PI * 2, 0, Math.PI * 0.55]} />
-            <meshStandardMaterial color={HAIR} roughness={0.9} />
-          </mesh>
-          <mesh ref={eyeL} position={[-0.036, 0.012, 0.09]}>
-            <sphereGeometry args={[0.013, 12, 10]} />
-            <meshStandardMaterial color={SHOE} roughness={0.4} />
-          </mesh>
-          <mesh ref={eyeR} position={[0.036, 0.012, 0.09]}>
-            <sphereGeometry args={[0.013, 12, 10]} />
-            <meshStandardMaterial color={SHOE} roughness={0.4} />
-          </mesh>
-          <mesh position={[-0.06, -0.015, 0.078]}>
-            <sphereGeometry args={[0.014, 10, 8]} />
-            <meshStandardMaterial color={CHEEK} roughness={1} transparent opacity={0.7} />
-          </mesh>
-          <mesh position={[0.06, -0.015, 0.078]}>
-            <sphereGeometry args={[0.014, 10, 8]} />
-            <meshStandardMaterial color={CHEEK} roughness={1} transparent opacity={0.7} />
-          </mesh>
-          <mesh ref={smile} position={[0, -0.03, 0.094]} rotation={[0, 0, Math.PI]}>
-            <torusGeometry args={[0.024, 0.005, 8, 16, Math.PI]} />
-            <meshStandardMaterial color={SHOE} roughness={0.6} />
-          </mesh>
-          <mesh ref={oh} position={[0, -0.034, 0.094]} visible={false}>
-            <torusGeometry args={[0.013, 0.006, 8, 16]} />
-            <meshStandardMaterial color={SHOE} roughness={0.6} />
-          </mesh>
-        </group>
-      </group>
-      {/* arms are placed in world space each frame */}
-      <mesh ref={armL}>
-        <cylinderGeometry args={[0.024, 0.026, 1, 10]} />
-        <meshStandardMaterial color={SHIRT} roughness={0.75} />
-      </mesh>
-      <mesh ref={armR}>
-        <cylinderGeometry args={[0.024, 0.026, 1, 10]} />
-        <meshStandardMaterial color={SHIRT} roughness={0.75} />
-      </mesh>
+      {!reduced && <points geometry={cloud} material={points} renderOrder={1} frustumCulled={false} />}
     </group>
   )
 }
 
-type Props = { src: string; caption: string }
+type Props = { src: string; depth: string; alt: string; focus?: number }
 
-/** The portrait as a tilting, rippling WebGL card. Renders only while on screen. */
-export default function Portrait({ src, caption }: Props) {
+/**
+ * The portrait: a cloud of points that gathers into the photo when it scrolls into view.
+ * The photo then stands in relief, tilts with the pointer, and breaks back into points where it is brushed.
+ * Renders only while on screen.
+ */
+export default function Portrait({ src, depth, alt, focus = 1 }: Props) {
   const wrap = useRef<HTMLDivElement>(null)
-  const chip = useRef<HTMLElement>(null)
   const [active, setActive] = useState(false)
+  const [seen, setSeen] = useState(false)
+  const [built, setBuilt] = useState(false)
+  const [plain, setPlain] = useState(() => !hasWebGL())
   const [host, setHost] = useState<Element | null>(null)
   const near = useNearViewport(host)
-  const state = useRef<SharedState>({ px: 0, py: 0, hover: 0, kick: 0, strength: 0, card: null }).current
+  const state = useRef<SharedState>({ px: 0, py: 0, hover: 0, kick: 0 }).current
+
+  const onBuilt = useCallback(() => setBuilt(true), [])
+  const onFail = useCallback(() => setPlain(true), [])
+
+  // Leaving the neighbourhood drops the canvas, so the next visit builds the picture again.
+  useEffect(() => { if (!near) { setSeen(false); setBuilt(false) } }, [near])
 
   useEffect(() => {
     const el = wrap.current
     if (!el) return
     setHost(el)
-    const io = new IntersectionObserver(([e]) => setActive(e.isIntersecting), { threshold: 0.05 })
+    const io = new IntersectionObserver(
+      ([e]) => {
+        setActive(e.isIntersecting)
+        if (e.intersectionRatio >= 0.3) setSeen(true)
+      },
+      { threshold: [0, 0.3] },
+    )
     io.observe(el)
     let lastX = 0, lastY = 0
     let rect = el.getBoundingClientRect()
@@ -339,61 +359,50 @@ export default function Portrait({ src, caption }: Props) {
     const invalidate = () => { stale = true }
     window.addEventListener('scroll', invalidate, { passive: true })
     window.addEventListener('resize', invalidate, { passive: true })
+    const enter = (e: PointerEvent) => { lastX = e.clientX; lastY = e.clientY; stale = true; state.hover = 1 }
     const move = (e: PointerEvent) => {
       // Measuring on every move forces a layout; refresh only after a scroll or resize.
       if (stale) { rect = el.getBoundingClientRect(); stale = false }
-      const r = rect
-      const nx = ((e.clientX - r.left) / r.width) * 2 - 1
-      const ny = ((e.clientY - r.top) / r.height) * 2 - 1
-      state.px = Math.max(-1, Math.min(1, nx))
-      state.py = Math.max(-1, Math.min(1, ny))
+      state.px = Math.max(-1, Math.min(1, ((e.clientX - rect.left) / rect.width) * 2 - 1))
+      state.py = Math.max(-1, Math.min(1, ((e.clientY - rect.top) / rect.height) * 2 - 1))
       state.hover = 1
-      const v = Math.hypot(e.clientX - lastX, e.clientY - lastY)
+      state.kick += Math.min(0.14, Math.hypot(e.clientX - lastX, e.clientY - lastY) * 0.005)
       lastX = e.clientX; lastY = e.clientY
-      state.kick += Math.min(0.25, v * 0.012)
-      if (chip.current) chip.current.style.transform = `translate(${state.px * -8}px, ${state.py * -8}px)`
     }
-    const enter = (e: PointerEvent) => { lastX = e.clientX; lastY = e.clientY; state.hover = 1 }
-    const leave = () => {
-      state.hover = 0
-      state.px = 0
-      state.py = 0
-      if (chip.current) chip.current.style.transform = ''
-    }
-    el.addEventListener('pointermove', move, { passive: true })
+    const leave = () => { state.hover = 0; state.px = 0; state.py = 0 }
     el.addEventListener('pointerenter', enter)
+    el.addEventListener('pointermove', move, { passive: true })
     el.addEventListener('pointerleave', leave)
-    el.addEventListener('pointerup', leave)
     el.addEventListener('pointercancel', leave)
     return () => {
       io.disconnect()
       window.removeEventListener('scroll', invalidate)
       window.removeEventListener('resize', invalidate)
-      el.removeEventListener('pointermove', move)
       el.removeEventListener('pointerenter', enter)
+      el.removeEventListener('pointermove', move)
       el.removeEventListener('pointerleave', leave)
-      el.removeEventListener('pointerup', leave)
       el.removeEventListener('pointercancel', leave)
     }
   }, [state])
 
+  // No WebGL, or the files did not load: just show the photo.
+  if (plain) return <img src={src} alt={alt} width={800} height={800} loading="lazy" decoding="async" />
+
   return (
-    <div className="portrait" ref={wrap}>
+    <div className={`portrait${built ? ' is-built' : ''}`} ref={wrap} role="img" aria-label={alt}>
       {near && (
-      <Canvas
-        dpr={[1, 2]}
-        frameloop={active ? 'always' : 'never'}
-        camera={{ position: [0, 0, 3], fov: 30, near: 0.1, far: 10 }}
-        gl={{ antialias: true, alpha: true, stencil: false, powerPreference: 'high-performance' }}
-      >
-        <ambientLight intensity={0.9} />
-        <directionalLight position={[2, 3, 4]} intensity={1.6} />
-        <directionalLight position={[-3, 1, 2]} intensity={0.5} color="#dfe6ff" />
-        <Plane src={src} state={state} />
-        <Holder state={state} />
-      </Canvas>
+        <div className="portrait-canvas" style={{ inset: `${((1 - BLEED) / 2) * 100}%` }}>
+          <Canvas
+            dpr={[1, 2]}
+            resize={measureAtOnce}
+            frameloop={active && seen ? 'always' : 'never'}
+            camera={{ position: [0, 0, 3], fov: 30, near: 0.1, far: 10 }}
+            gl={{ antialias: true, alpha: true, stencil: false, powerPreference: 'high-performance' }}
+          >
+            <Picture src={src} depth={depth} focus={focus} state={state} onBuilt={onBuilt} onFail={onFail} />
+          </Canvas>
+        </div>
       )}
-      <figcaption className="mono portrait-chip" ref={chip}>{caption}</figcaption>
     </div>
   )
 }

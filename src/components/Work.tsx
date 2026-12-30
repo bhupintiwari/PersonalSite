@@ -14,7 +14,7 @@ export function Work() {
       const tweens = cards.slice(0, -1).map((card, i) =>
         gsap.to(card, {
           scale: 0.94 - i * 0.008,
-          opacity: 0.55,
+          '--dim': 0.6,
           ease: 'none',
           scrollTrigger: {
             trigger: cards[i + 1],
@@ -29,6 +29,16 @@ export function Work() {
     return () => mm.revert()
   }, [])
 
+  // Point the card's highlight at the pointer.
+  const light = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.pointerType !== 'mouse') return
+    const card = (e.target as HTMLElement).closest<HTMLElement>('.card')
+    if (!card) return
+    const r = card.getBoundingClientRect()
+    card.style.setProperty('--mx', `${((e.clientX - r.left) / r.width) * 100}%`)
+    card.style.setProperty('--my', `${((e.clientY - r.top) / r.height) * 100}%`)
+  }
+
   return (
     <section className="section-pad" id="work" data-chapter="03 · Earlier work">
       <div className="container">
@@ -41,7 +51,7 @@ export function Work() {
             Student-era, all of it, and all still on GitHub. They are here because every one of them is a habit I still use.
           </span>
         </Fade>
-        <div className="cards" ref={list}>
+        <div className="cards" ref={list} onPointerMove={light}>
           {projects.map((p, i) => (
             <a
               key={p.name}

@@ -44,16 +44,14 @@ export function Now() {
           </div>
         </div>
         <Fade as="figure" className="now-portrait" delay={0.15}>
-          <Suspense
-            fallback={
-              <>
-                <img src="/img/portrait.webp" alt="Bhupin Tiwari" width={900} height={900} loading="lazy" decoding="async" />
-                <figcaption className="mono">Bhupin, 2023</figcaption>
-              </>
-            }
-          >
-            <Portrait src="/img/portrait.webp" caption="Bhupin, 2023" />
-          </Suspense>
+          <div className="now-photo">
+            <Suspense
+              fallback={<img src="/img/portrait.webp" alt="Bhupin Tiwari" width={800} height={800} loading="lazy" decoding="async" />}
+            >
+              <Portrait src="/img/portrait.webp" depth="/img/portrait-depth.webp" alt="Bhupin Tiwari" />
+            </Suspense>
+          </div>
+          <figcaption className="mono">Bhupin, 2023</figcaption>
         </Fade>
       </div>
     </section>

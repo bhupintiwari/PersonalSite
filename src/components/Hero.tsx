@@ -13,7 +13,7 @@ export function Hero({ ready }: { ready: boolean }) {
     const ctx = gsap.context(() => {
       tl.current = gsap.timeline({ paused: true, defaults: { ease: 'power4.out' } })
       const t = tl.current
-      t.from('.hero-title .line span', { yPercent: 110, duration: 1.4, stagger: 0.12 }, 0.2)
+      t.from('.hero-title .line span', { yPercent: 130, duration: 1.4, stagger: 0.12 }, 0.2)
         .from('.hero .eyebrow', { y: 16, opacity: 0, duration: 0.9 }, 0.6)
         .from('.hero-lede', { y: 22, opacity: 0, duration: 1 }, 0.85)
         .from('.hero-actions .btn', { y: 18, opacity: 0, duration: 0.8, stagger: 0.08 }, 1.0)
