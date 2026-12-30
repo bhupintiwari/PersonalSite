@@ -8,7 +8,7 @@ const items = [
   {
     k: 'Company',
     title: 'Neogen Technologies',
-    body: `Co-founded with my brother ${site.brother} to help small businesses with any tech work they need. I run it and still ship code most days.`,
+    body: `Co-founded with ${site.cofounder} to give small businesses the software help that big companies already have. I run it and still ship code most days.`,
   },
   {
     k: 'Product',

@@ -5,7 +5,7 @@ export const site = {
   email: 'bhupintiwari@gmail.com',
   github: 'https://github.com/JoeTiw',
   company: 'https://www.neogentechs.com/',
-  brother: 'Bhuwan Tiwari',
+  cofounder: 'Bhuwan Tiwari',
 }
 
 export type Chapter = { label: string; title: string; body: string }
@@ -13,7 +13,7 @@ export type Chapter = { label: string; title: string; body: string }
 export const story: Chapter[] = [
   {
     label: 'The spark',
-    title: 'Two brothers who could not leave a problem alone.',
+    title: 'It started with a problem we could not leave alone.',
     body: 'Bhuwan and I grew up taking things apart to see how they worked. When we started paying attention to the small businesses around us, we kept seeing the same thing: good people running real operations on paper, spreadsheets, and software nobody would support.',
   },
   {
@@ -28,8 +28,8 @@ export const story: Chapter[] = [
   },
   {
     label: 'Today',
-    title: 'Still two brothers, now with stores counting on us.',
-    body: 'Fuel pricing, item pricing, EDI invoices, till settlement, lottery, time clock, and an assistant that answers from the store’s own numbers. I run the company and still write a lot of the code. That is the part I would not give up.',
+    title: 'Now stores are counting on it.',
+    body: 'Fuel pricing, item pricing, EDI invoices, till settlement, lottery, time clock, and an assistant that answers from the store’s own numbers. Pricing is public, plans run month to month, and a store owner can reach a real person by phone or email. I run the company and still write a lot of the code. That is the part I would not give up.',
   },
 ]
 

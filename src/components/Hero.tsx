@@ -40,9 +40,9 @@ export function Hero({ ready }: { ready: boolean }) {
           <div>
             <p className="lede hero-lede">
               Founder and CEO of Neogen Technologies, with a bachelor’s degree in Computer Science and experience in web
-              and software development. In 2025, I co-founded Neogen Technologies with my brother to provide IT consulting
-              solutions for small businesses. Our flagship project, Neo Office, is a back-office management system designed
-              for gas stations.
+              and software development. In 2025, I co-founded Neogen Technologies to provide IT consulting solutions for
+              small businesses. Our flagship product, Neo Office, is back office software for gas stations and convenience
+              stores that run Gilbarco Passport or Verifone Commander.
             </p>
             <div className="hero-actions">
               <Magnetic href="#story" primary>Read the story</Magnetic>
@@ -50,7 +50,7 @@ export function Hero({ ready }: { ready: boolean }) {
             </div>
           </div>
           <div className="hero-aside">
-            <span className="mono">Co-founded with {site.brother}</span>
+            <span className="mono">Co-founded with {site.cofounder}</span>
             <span className="mono">Neo Office · neogentechs.com</span>
             <span className="hero-scroll mono"><i /> Scroll</span>
           </div>

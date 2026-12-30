@@ -62,7 +62,7 @@ export function Story() {
       <div className="container story-grid">
         <div className="story-aside">
           <Fade as="p" className="pill">The founder story</Fade>
-          <Reveal as="h2">Two brothers, <em>one company.</em></Reveal>
+          <Reveal as="h2">Why we build <em>for small stores.</em></Reveal>
           <Fade as="p" className="story-lede" delay={0.1}>
             How a habit of taking things apart turned into a company, and then into software running in real stores.
           </Fade>
